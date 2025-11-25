@@ -2,7 +2,9 @@ package main
 
 import (
 	"fmt"
+	"math"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 
@@ -161,6 +163,26 @@ var HTMLColors = map[string][3]int{
 	"yellowgreen":          {154, 205, 50},
 }
 
+// ColorTemperatureAliases maps common names to color temperature values in Kelvin
+var ColorTemperatureAliases = map[string]int{
+	"candle":       2200,
+	"warm":         2700,
+	"warmwhite":    2700,
+	"incandescent": 2700,
+	"tungsten":     3000,
+	"soft":         3000,
+	"softwhite":    3000,
+	"sunrise":      3500,
+	"sunset":       3500,
+	"neutral":      4000,
+	"cool":         5000,
+	"coolwhite":    5000,
+	"daylight":     5500,
+	"cloudy":       6000,
+	"overcast":     6500,
+	"shade":        6500,
+}
+
 func main() {
 	if len(os.Args) < 2 {
 		printUsage()
@@ -172,8 +194,6 @@ func main() {
 	switch command {
 	case "discover":
 		handleDiscover()
-	case "discover-debug":
-		handleDiscoverDebug()
 	case "state":
 		handleState()
 	case "on":
@@ -184,8 +204,12 @@ func main() {
 		handleBrightness()
 	case "color":
 		handleColor()
+	case "colors":
+		handleListColors()
 	case "temp":
 		handleColorTemp()
+	case "temps":
+		handleListTemps()
 	case "scene":
 		handleScene()
 	case "scenes":
@@ -203,37 +227,86 @@ func printUsage() {
 	fmt.Println(`WiZ Light CLI - Control WiZ lights from command line
 
 Usage:
-  wiz-light-cli <command> [arguments]
+  wiz-cli <command> [arguments]
 
 Commands:
-  discover                      Discover all WiZ lights on the network
+  discover [--debug]            Discover all WiZ lights on the network
   state <ip>                    Get current state of a light
   on <ip>                       Turn light on
   off <ip>                      Turn light off
   brightness <ip> <0-100>       Set brightness level
   color <ip> <color_name>       Set color by HTML name (e.g. red, blue, hotpink)
   color <ip> <r> <g> <b>        Set RGB color (0-255 for each)
+  colors                        List all available color names
+  temp <ip> <alias_name>        Set color temperature by alias (e.g. warm, cool, daylight)
   temp <ip> <2200-6500>         Set color temperature in Kelvin
+  temps                         List all available temperature aliases
   scene <ip> <name>             Set a predefined scene
   scenes                        List all available scenes
   help                          Show this help message
 
+All commands support --help or -h for detailed usage information.
+
 Examples:
-  wiz-light-cli discover
-  wiz-light-cli on 192.168.1.100
-  wiz-light-cli brightness 192.168.1.100 75
-  wiz-light-cli color 192.168.1.100 red
-  wiz-light-cli color 192.168.1.100 255 0 0
-  wiz-light-cli temp 192.168.1.100 4000
-  wiz-light-cli scene 192.168.1.100 ocean`)
+  wiz-cli discover
+  wiz-cli discover --debug
+  wiz-cli on 192.168.1.100
+  wiz-cli brightness 192.168.1.100 75
+  wiz-cli color 192.168.1.100 red
+  wiz-cli color 192.168.1.100 255 0 0
+  wiz-cli temp 192.168.1.100 warm
+  wiz-cli temp 192.168.1.100 4000
+  wiz-cli scene 192.168.1.100 ocean`)
+}
+
+func hasHelpFlag() bool {
+	for _, arg := range os.Args {
+		if arg == "--help" || arg == "-h" {
+			return true
+		}
+	}
+	return false
 }
 
 func handleDiscover() {
-	fmt.Println("Discovering WiZ lights...")
-	lights, err := api.Discover()
+	if hasHelpFlag() {
+		fmt.Println(`Discover WiZ lights on the network
+
+Usage:
+  wiz-cli discover [--debug]
+
+Options:
+  --debug    Show detailed discovery information
+  --help     Show this help message`)
+		return
+	}
+
+	debug := false
+	for _, arg := range os.Args[2:] {
+		if arg == "--debug" {
+			debug = true
+		}
+	}
+
+	if debug {
+		fmt.Println("Discovering WiZ lights (debug mode)...")
+		fmt.Println()
+	} else {
+		fmt.Println("Discovering WiZ lights...")
+	}
+
+	lights, err := api.DiscoverWithDebug(debug)
 	if err != nil {
-		fmt.Fprintf(os.Stderr, "Error discovering lights: %v\n", err)
+		if debug {
+			fmt.Fprintf(os.Stderr, "\nError discovering lights: %v\n", err)
+		} else {
+			fmt.Fprintf(os.Stderr, "Error discovering lights: %v\n", err)
+		}
 		os.Exit(1)
+	}
+
+	if debug {
+		fmt.Println()
 	}
 
 	if len(lights) == 0 {
@@ -247,31 +320,22 @@ func handleDiscover() {
 	}
 }
 
-func handleDiscoverDebug() {
-	fmt.Println("Discovering WiZ lights (debug mode)...")
-	fmt.Println()
-	lights, err := api.DiscoverWithDebug(true)
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "\nError discovering lights: %v\n", err)
-		os.Exit(1)
-	}
-
-	fmt.Println()
-	if len(lights) == 0 {
-		fmt.Println("No lights found")
-		return
-	}
-
-	fmt.Printf("Found %d light(s):\n\n", len(lights))
-	for i, light := range lights {
-		fmt.Printf("%d. IP: %s, MAC: %s\n", i+1, light.IP, light.MAC)
-	}
-}
-
 func handleState() {
-	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: wiz-light-cli state <ip>\n")
-		os.Exit(1)
+	if hasHelpFlag() || len(os.Args) < 3 {
+		fmt.Println(`Get current state of a WiZ light
+
+Usage:
+  wiz-cli state <ip>
+
+Arguments:
+  ip    IP address of the light
+
+Examples:
+  wiz-cli state 192.168.1.100`)
+		if !hasHelpFlag() {
+			os.Exit(1)
+		}
+		return
 	}
 
 	ip := os.Args[2]
@@ -298,9 +362,21 @@ func handleState() {
 }
 
 func handleOn() {
-	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: wiz-light-cli on <ip>\n")
-		os.Exit(1)
+	if hasHelpFlag() || len(os.Args) < 3 {
+		fmt.Println(`Turn a WiZ light on
+
+Usage:
+  wiz-cli on <ip>
+
+Arguments:
+  ip    IP address of the light
+
+Examples:
+  wiz-cli on 192.168.1.100`)
+		if !hasHelpFlag() {
+			os.Exit(1)
+		}
+		return
 	}
 
 	ip := os.Args[2]
@@ -313,9 +389,21 @@ func handleOn() {
 }
 
 func handleOff() {
-	if len(os.Args) < 3 {
-		fmt.Fprintf(os.Stderr, "Usage: wiz-light-cli off <ip>\n")
-		os.Exit(1)
+	if hasHelpFlag() || len(os.Args) < 3 {
+		fmt.Println(`Turn a WiZ light off
+
+Usage:
+  wiz-cli off <ip>
+
+Arguments:
+  ip    IP address of the light
+
+Examples:
+  wiz-cli off 192.168.1.100`)
+		if !hasHelpFlag() {
+			os.Exit(1)
+		}
+		return
 	}
 
 	ip := os.Args[2]
@@ -328,9 +416,23 @@ func handleOff() {
 }
 
 func handleBrightness() {
-	if len(os.Args) < 4 {
-		fmt.Fprintf(os.Stderr, "Usage: wiz-light-cli brightness <ip> <0-100>\n")
-		os.Exit(1)
+	if hasHelpFlag() || len(os.Args) < 4 {
+		fmt.Println(`Set brightness of a WiZ light
+
+Usage:
+  wiz-cli brightness <ip> <level>
+
+Arguments:
+  ip       IP address of the light
+  level    Brightness level (0-100)
+
+Examples:
+  wiz-cli brightness 192.168.1.100 75
+  wiz-cli brightness 192.168.1.100 100`)
+		if !hasHelpFlag() {
+			os.Exit(1)
+		}
+		return
 	}
 
 	ip := os.Args[2]
@@ -349,9 +451,26 @@ func handleBrightness() {
 }
 
 func handleColor() {
-	if len(os.Args) < 4 {
-		fmt.Fprintf(os.Stderr, "Usage: wiz-light-cli color <ip> <color_name> OR <ip> <r> <g> <b>\n")
-		os.Exit(1)
+	if hasHelpFlag() || len(os.Args) < 4 {
+		fmt.Println(`Set color of a WiZ light
+
+Usage:
+  wiz-cli color <ip> <color_name>
+  wiz-cli color <ip> <r> <g> <b>
+
+Arguments:
+  ip           IP address of the light
+  color_name   HTML color name (e.g. red, blue, hotpink)
+  r g b        RGB values (0-255 for each)
+
+Examples:
+  wiz-cli color 192.168.1.100 red
+  wiz-cli color 192.168.1.100 hotpink
+  wiz-cli color 192.168.1.100 255 0 0`)
+		if !hasHelpFlag() {
+			os.Exit(1)
+		}
+		return
 	}
 
 	ip := os.Args[2]
@@ -388,7 +507,7 @@ func handleColor() {
 			os.Exit(1)
 		}
 	} else {
-		fmt.Fprintf(os.Stderr, "Usage: wiz-light-cli color <ip> <color_name> OR <ip> <r> <g> <b>\n")
+		fmt.Fprintf(os.Stderr, "Usage: wiz-cli color <ip> <color_name> OR <ip> <r> <g> <b>\n")
 		os.Exit(1)
 	}
 
@@ -401,16 +520,50 @@ func handleColor() {
 }
 
 func handleColorTemp() {
-	if len(os.Args) < 4 {
-		fmt.Fprintf(os.Stderr, "Usage: wiz-light-cli temp <ip> <2200-6500>\n")
-		os.Exit(1)
+	if hasHelpFlag() || len(os.Args) < 4 {
+		fmt.Println(`Set color temperature of a WiZ light
+
+Usage:
+  wiz-cli temp <ip> <alias_name>
+  wiz-cli temp <ip> <kelvin>
+
+Arguments:
+  ip           IP address of the light
+  alias_name   Temperature alias (warm, cool, daylight, etc.)
+  kelvin       Temperature in Kelvin (2200-6500)
+
+Available aliases:
+  candle (2200K), warm/warmwhite (2700K), soft/softwhite (3000K),
+  neutral (4000K), cool/coolwhite (5000K), daylight (5500K),
+  overcast/shade (6500K)
+
+Examples:
+  wiz-cli temp 192.168.1.100 warm
+  wiz-cli temp 192.168.1.100 daylight
+  wiz-cli temp 192.168.1.100 4000`)
+		if !hasHelpFlag() {
+			os.Exit(1)
+		}
+		return
 	}
 
 	ip := os.Args[2]
-	temp, err := strconv.Atoi(os.Args[3])
-	if err != nil {
-		fmt.Fprintf(os.Stderr, "Invalid temperature value: %s\n", os.Args[3])
-		os.Exit(1)
+	tempArg := strings.ToLower(os.Args[3])
+
+	var temp int
+
+	// Check if it's an alias first
+	if aliasTemp, ok := ColorTemperatureAliases[tempArg]; ok {
+		temp = aliasTemp
+	} else {
+		// Try to parse as numeric value
+		var err error
+		temp, err = strconv.Atoi(os.Args[3])
+		if err != nil {
+			fmt.Fprintf(os.Stderr, "Invalid temperature value: %s\n", os.Args[3])
+			fmt.Fprintf(os.Stderr, "Use a numeric value (2200-6500) or an alias name\n")
+			os.Exit(1)
+		}
 	}
 
 	if err := api.SetColorTemp(ip, temp); err != nil {
@@ -422,10 +575,26 @@ func handleColorTemp() {
 }
 
 func handleScene() {
-	if len(os.Args) < 4 {
-		fmt.Fprintf(os.Stderr, "Usage: wiz-light-cli scene <ip> <scene_name>\n")
-		fmt.Fprintf(os.Stderr, "Run 'wiz-light-cli scenes' to see available scenes\n")
-		os.Exit(1)
+	if hasHelpFlag() || len(os.Args) < 4 {
+		fmt.Println(`Set a predefined scene on a WiZ light
+
+Usage:
+  wiz-cli scene <ip> <scene_name>
+
+Arguments:
+  ip           IP address of the light
+  scene_name   Name of the scene to activate
+
+Run 'wiz-cli scenes' to see all available scenes.
+
+Examples:
+  wiz-cli scene 192.168.1.100 ocean
+  wiz-cli scene 192.168.1.100 sunset
+  wiz-cli scene 192.168.1.100 cozy`)
+		if !hasHelpFlag() {
+			os.Exit(1)
+		}
+		return
 	}
 
 	ip := os.Args[2]
@@ -434,7 +603,7 @@ func handleScene() {
 	sceneID, ok := api.Scenes[sceneName]
 	if !ok {
 		fmt.Fprintf(os.Stderr, "Unknown scene: %s\n", sceneName)
-		fmt.Fprintf(os.Stderr, "Run 'wiz-light-cli scenes' to see available scenes\n")
+		fmt.Fprintf(os.Stderr, "Run 'wiz-cli scenes' to see available scenes\n")
 		os.Exit(1)
 	}
 
@@ -447,6 +616,17 @@ func handleScene() {
 }
 
 func handleListScenes() {
+	if hasHelpFlag() {
+		fmt.Println(`List all available WiZ light scenes
+
+Usage:
+  wiz-cli scenes
+
+This command displays all predefined scenes that can be activated
+using the 'wiz-cli scene' command.`)
+		return
+	}
+
 	fmt.Println("Available scenes:")
 	fmt.Println()
 
@@ -461,6 +641,141 @@ func handleListScenes() {
 	for _, scene := range scenes {
 		fmt.Printf("  - %s\n", scene)
 	}
+}
+
+func handleListColors() {
+	if hasHelpFlag() {
+		fmt.Println(`List all available HTML color names
+
+Usage:
+  wiz-cli colors
+
+This command displays all HTML color names that can be used
+with the 'wiz-cli color' command.`)
+		return
+	}
+
+	fmt.Printf("Available HTML color names (%d total):\n\n", len(HTMLColors))
+
+	// Get sorted color names
+	colors := make([]string, 0, len(HTMLColors))
+	for color := range HTMLColors {
+		colors = append(colors, color)
+	}
+
+	sort.Strings(colors)
+
+	// Print with color squares
+	for _, color := range colors {
+		rgb := HTMLColors[color]
+		// ANSI escape code for RGB background color
+		fmt.Printf("  \033[48;2;%d;%d;%dm  \033[0m %s\n", rgb[0], rgb[1], rgb[2], color)
+	}
+}
+
+func handleListTemps() {
+	if hasHelpFlag() {
+		fmt.Println(`List all available color temperature aliases
+
+Usage:
+  wiz-cli temps
+
+This command displays all temperature aliases that can be used
+with the 'wiz-cli temp' command.`)
+		return
+	}
+
+	fmt.Println("Available temperature aliases:\n")
+
+	// Get unique temperatures with their aliases
+	type tempInfo struct {
+		temp    int
+		aliases []string
+	}
+
+	tempMap := make(map[int][]string)
+	for alias, temp := range ColorTemperatureAliases {
+		tempMap[temp] = append(tempMap[temp], alias)
+	}
+
+	// Create sorted list of unique temperatures
+	temps := make([]int, 0, len(tempMap))
+	for temp := range tempMap {
+		temps = append(temps, temp)
+	}
+	sort.Ints(temps)
+
+	for _, temp := range temps {
+		// Convert temperature to RGB approximation
+		r, g, b := kelvinToRGB(temp)
+		aliases := tempMap[temp]
+		sort.Strings(aliases)
+
+		// ANSI escape code for RGB background color
+		aliasStr := strings.Join(aliases, ", ")
+		fmt.Printf("  \033[48;2;%d;%d;%dm  \033[0m %-40s %dK\n", r, g, b, aliasStr, temp)
+	}
+}
+
+// kelvinToRGB converts color temperature in Kelvin to approximate RGB values
+// Based on Tanner Helland's algorithm
+func kelvinToRGB(kelvin int) (int, int, int) {
+	temp := float64(kelvin) / 100.0
+
+	var r, g, b float64
+
+	// Calculate red
+	if temp <= 66 {
+		r = 255
+	} else {
+		r = temp - 60
+		r = 329.698727446 * math.Pow(r, -0.1332047592)
+		if r < 0 {
+			r = 0
+		}
+		if r > 255 {
+			r = 255
+		}
+	}
+
+	// Calculate green
+	if temp <= 66 {
+		g = temp
+		g = 99.4708025861*math.Log(g) - 161.1195681661
+		if g < 0 {
+			g = 0
+		}
+		if g > 255 {
+			g = 255
+		}
+	} else {
+		g = temp - 60
+		g = 288.1221695283 * math.Pow(g, -0.0755148492)
+		if g < 0 {
+			g = 0
+		}
+		if g > 255 {
+			g = 255
+		}
+	}
+
+	// Calculate blue
+	if temp >= 66 {
+		b = 255
+	} else if temp <= 19 {
+		b = 0
+	} else {
+		b = temp - 10
+		b = 138.5177312231*math.Log(b) - 305.0447927307
+		if b < 0 {
+			b = 0
+		}
+		if b > 255 {
+			b = 255
+		}
+	}
+
+	return int(r), int(g), int(b)
 }
 
 func boolToOnOff(b bool) string {
