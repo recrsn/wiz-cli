@@ -4,12 +4,14 @@ import (
 	"encoding/json"
 	"fmt"
 	"net"
+	"syscall"
 	"time"
+
+	"golang.org/x/sys/unix"
 )
 
 const (
 	Port         = 38899
-	DiscoverPort = 38900
 	Timeout      = 5 * time.Second
 )
 
@@ -112,15 +114,32 @@ func sendUDP(ip string, port int, req Request) (*Response, error) {
 
 // DiscoverWithDebug finds all WiZ lights on the network with debug output
 func DiscoverWithDebug(debug bool) ([]*Light, error) {
-	// Listen on port 38899 - same port we send to
+	// Listen on random port with SO_REUSEPORT
 	conn, err := net.ListenUDP("udp", &net.UDPAddr{
 		IP:   net.IPv4zero,
-		Port: Port,
+		Port: 0, // Random port
 	})
 	if err != nil {
-		return nil, fmt.Errorf("failed to listen on port %d: %w", Port, err)
+		return nil, fmt.Errorf("failed to listen: %w", err)
 	}
 	defer conn.Close()
+
+	// Enable SO_REUSEPORT
+	rawConn, err := conn.SyscallConn()
+	if err != nil {
+		return nil, fmt.Errorf("failed to get raw connection: %w", err)
+	}
+
+	var sockOptErr error
+	err = rawConn.Control(func(fd uintptr) {
+		sockOptErr = syscall.SetsockoptInt(int(fd), syscall.SOL_SOCKET, unix.SO_REUSEPORT, 1)
+	})
+	if err != nil {
+		return nil, fmt.Errorf("failed to control connection: %w", err)
+	}
+	if sockOptErr != nil {
+		return nil, fmt.Errorf("failed to set SO_REUSEPORT: %w", sockOptErr)
+	}
 
 	req := Request{
 		Method: "registration",
